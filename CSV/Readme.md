@@ -143,6 +143,57 @@ Each row is a `Row` object, which extends `Dictionary<string, string>`.
 
 ---
 
+## Row Data Extraction Methods
+
+### Row.SplitColumn
+
+Splits a single column's value into multiple columns using a regular expression with capture groups.
+
+**Signature:**
+```csharp
+Row SplitColumn(string column, Regex extractionExpression, int multimatchIndex = 0)
+```
+
+- `column`: The name of the column to split.
+- `extractionExpression`: A `Regex` with named capture groups for each new column to extract.
+- `multimatchIndex`: If the regex matches multiple times, which match to use (default is 0, the first match).
+- **Returns:** A new `Row` containing only the extracted columns.
+
+**Example:**
+```csharp
+// Suppose a row has a column "FullName" with value "Doe, John"
+var row = new Row { ["FullName"] = "Doe, John" };
+var regex = new Regex(@"(?<Last>[^,]+), (?<First>.+)");
+Row extracted = row.SplitColumn("FullName", regex);
+// extracted["First"] == "John", extracted["Last"] == "Doe"
+```
+
+### Row.MultiSplitColumn
+
+Splits a single column's value into multiple rows, each with columns from regex capture groups, for every match in the value.
+
+**Signature:**
+```csharp
+CSV MultiSplitColumn(string column, Regex extractionExpression)
+```
+
+- `column`: The name of the column to split.
+- `extractionExpression`: A `Regex` with named capture groups for each new column to extract.
+- **Returns:** A `CSV` where each row corresponds to a match of the regex in the column value.
+
+**Example:**
+```csharp
+// Suppose a row has a column "Phones" with value "Home:123-4567;Work:987-6543"
+var row = new Row { ["Phones"] = "Home:123-4567;Work:987-6543" };
+var regex = new Regex(@"(?<Type>\w+):(?<Number>\d+-\d+)");
+CSV phoneRows = row.MultiSplitColumn("Phones", regex);
+// phoneRows will have two rows:
+//   ["Type"] = "Home", ["Number"] = "123-4567"
+//   ["Type"] = "Work", ["Number"] = "987-6543"
+```
+
+---
+
 ## LINQ Support
 
 The `Csv.CSV` class fully supports LINQ (Language Integrated Query) because it implements `IEnumerable<Row>`. This allows you to use all standard LINQ extension methods (`Where`, `Select`, `OrderBy`, `GroupBy`, etc.) directly on your `CSV` instances and their rows.

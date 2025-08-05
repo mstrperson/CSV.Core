@@ -47,6 +47,47 @@ public struct Delimeter
 /// </summary>
 public class Row : Dictionary<string,string>
 {
+
+    /// <summary>
+    /// Split a column into multiple columns based on a regular expression with capture groups.
+    /// </summary>
+    /// <param name="column">Column name to split</param>
+    /// <param name="extractionExpression">Regular Expression with capture groups for each new column to extract</param>
+    /// <param name="multimatchIndex">if the regular expression matches multiple times, which match to use?  Default is 0, the first match.</param>
+    /// <returns>a new row with extracted data only.</returns>
+    public Row SplitColumn(string column, Regex extractionExpression, int multimatchIndex = 0)
+    {
+        var matches = extractionExpression.Matches(this[column]);
+        if(matches.Count <= multimatchIndex) return [];
+        var match = matches[multimatchIndex];
+        var output = new Row();
+
+        match.Groups.Values
+            .ToList()
+            .ForEach(group => output[group.Name] = group.Value);
+
+        return output;
+    }
+
+    /// <summary>
+    /// Split a column into multiple columns based on a regular expression with capture groups.
+    /// </summary>
+    /// <param name="column">Column Name to split</param>
+    /// <param name="extractionExpression">Regular Expression with capture groups for each new column to extract</param>
+    /// <returns>CSV containing all matches of the regular expression split by the capture groups.</returns>
+    public CSV MultiSplitColumn(string column, Regex extractionExpression) =>
+        [..
+            extractionExpression.Matches(this[column])
+                .Select(m => 
+                    {
+                        var row = new Row();
+                        m.Groups.Values
+                            .ToList()
+                            .ForEach(g => row[g.Name] = g.Value);
+                        return row;
+                    })
+        ];
+
     public bool Equals(Row other)
     {
         foreach (string key in this.Keys)
@@ -816,4 +857,5 @@ public class CSV : IEnumerable<Row>
 
         throw new ArgumentOutOfRangeException($"{key} was not found under the {header} header.");
     }
+
 }

@@ -1,5 +1,4 @@
 ﻿using System;
-using System.Collections.Generic;
 
 namespace Csv;
 
@@ -17,9 +16,14 @@ public class UserResolveConflictRule : IConflictRule
         Console.Write(">> ");
 
         string choice = Console.ReadLine()!;
-        if (choice.Equals("1")) return dataA[conflictColumn];
-        else if (choice.Equals("2")) return dataB[conflictColumn];
-        else
+        return choice switch
+        {
+            "1" => dataA[conflictColumn],
+            "2" => dataB[conflictColumn],
+            _ => PromptForValue()
+        };
+
+        static string PromptForValue()
         {
             Console.WriteLine("Enter a value to replace.");
             Console.Write(">> ");
@@ -41,10 +45,8 @@ public class PickTheFirstConflictRule : IConflictRule
     /// <param name="dataA">Data a.</param>
     /// <param name="dataB">Data b.</param>
     /// <param name="conflictColumn">Conflict column.</param>
-    public string Resolve(Row dataA, Row dataB, string conflictColumn)
-    {
-        return dataA[conflictColumn];
-    }
+    public string Resolve(Row dataA, Row dataB, string conflictColumn) =>
+        dataA[conflictColumn];
 }
 
 public class YesBeatsNoConflictRule : IConflictRule
@@ -64,15 +66,18 @@ public class YesBeatsNoConflictRule : IConflictRule
     /// <param name="conflictColumn">Conflict column.</param>
     public string Resolve(Row dataA, Row dataB, string conflictColumn)
     {
-        if (dataA[conflictColumn].ToLower().Equals("n") && dataB[conflictColumn].ToLower().Equals("y")) return "y";
-        if (dataB[conflictColumn].ToLower().Equals("n") && dataA[conflictColumn].ToLower().Equals("y")) return "y";
+        var a = dataA[conflictColumn].ToLower();
+        var b = dataB[conflictColumn].ToLower();
 
-        if (dataA[conflictColumn].ToLower().Equals("no") && dataB[conflictColumn].ToLower().Equals("yes")) return "yes";
-        if (dataB[conflictColumn].ToLower().Equals("no") && dataA[conflictColumn].ToLower().Equals("yes")) return "yes";
-
-        if (NextRule is null) throw new ConflictRuleException("YesBeatsNo rule does not apply and NextRule is not defined.");
-
-        return NextRule.Resolve(dataA, dataB, conflictColumn);
+        return (a, b) switch
+        {
+            ("n", "y") => "y",
+            ("y", "n") => "y",
+            ("no", "yes") => "yes",
+            ("yes", "no") => "yes",
+            _ => NextRule?.Resolve(dataA, dataB, conflictColumn)
+                 ?? throw new ConflictRuleException("YesBeatsNo rule does not apply and NextRule is not defined.")
+        };
     }
 }
 

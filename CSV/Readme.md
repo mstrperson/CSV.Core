@@ -2,7 +2,16 @@
 
 ## Overview
 
-The `Csv.CSV` class provides a flexible, in-memory representation of a CSV (Comma-Separated Values) document. It supports reading, writing, querying, and manipulating tabular data, with robust handling for quoted values, custom delimiters, and dynamic columns. The class is designed for .NET 9 and C# 13.0.
+The `Csv.CSV` class provides a flexible, in-memory representation of a CSV (Comma-Separated Values) document. It supports reading, writing, querying, and manipulating tabular data, with robust handling for quoted values, custom delimiters, and dynamic columns. The class is designed for .NET 10 and C# 14.0.
+
+## Migration Note (ExtendedCSV)
+
+`ExtendedCSV` has been deprecated in favor of `CSV` plus context-specific extension methods. A shim class remains for compatibility and is marked obsolete. Update usages as follows:
+
+- `ExtendedCSV.Find(primaryKey)` → `csv.Find(primaryKey, uniqueFields)`
+- `ExtendedCSV.FlattenRows()` → `csv.FlattenRows(uniqueFields, conflictRule)`
+- `ExtendedCSV.Merge(other)` → `csv.Merge(other, uniqueFields, conflictRule)`
+- `ExtendedCSV.NormalizeColumns(rule, columns)` → `csv.NormalizeColumns(rule, columns)`
 
 ---
 
@@ -120,6 +129,9 @@ The `Csv.CSV` class provides a flexible, in-memory representation of a CSV (Comm
 
 - `string HtmlTable(string tableCssClass = "", string headerRowCssClass = "", string rowCssClass = "")`  
   Export as an HTML table.
+
+- `string ToJsonString(JsonSerializerOptions? options = null)`  
+  Serialize the CSV to JSON using `System.Text.Json` (extension method).
 
 ---
 

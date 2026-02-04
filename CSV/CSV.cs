@@ -1,11 +1,9 @@
 ﻿using System;
 using System.Collections.Generic;
 using System.Linq;
-using System.Web;
 using System.IO;
 using System.Text.RegularExpressions;
 using System.Collections;
-using System.Runtime.Serialization;
 using System.Text;
 
 /// <summary>
@@ -47,6 +45,34 @@ public struct Delimeter
 /// </summary>
 public class Row : Dictionary<string,string>
 {
+    private static Row RowFromMatch(Match match)
+    {
+        var output = new Row();
+        foreach (Group group in match.Groups)
+            output[group.Name] = group.Value;
+
+        return output;
+    }
+
+    private static void AddValues(Row row, IReadOnlyList<string> values, IReadOnlyList<string> headers)
+    {
+        int count = Math.Min(headers.Count, values.Count);
+        for (int i = 0; i < count; i++)
+        {
+            string header = headers[i];
+            while (row.ContainsKey(header))
+                header = $"{header} ";
+
+            row.Add(header, values[i]);
+        }
+    }
+
+    internal static Row FromValues(IReadOnlyList<string> values, IReadOnlyList<string> headers)
+    {
+        var row = new Row();
+        AddValues(row, values, headers);
+        return row;
+    }
 
     /// <summary>
     /// Split a column into multiple columns based on a regular expression with capture groups.
@@ -60,13 +86,7 @@ public class Row : Dictionary<string,string>
         var matches = extractionExpression.Matches(this[column]);
         if(matches.Count <= multimatchIndex) return [];
         var match = matches[multimatchIndex];
-        var output = new Row();
-
-        match.Groups.Values
-            .ToList()
-            .ForEach(group => output[group.Name] = group.Value);
-
-        return output;
+        return RowFromMatch(match);
     }
 
     /// <summary>
@@ -78,32 +98,12 @@ public class Row : Dictionary<string,string>
     public CSV MultiSplitColumn(string column, Regex extractionExpression) =>
         [..
             extractionExpression.Matches(this[column])
-                .Select(m => 
-                    {
-                        var row = new Row();
-                        m.Groups.Values
-                            .ToList()
-                            .ForEach(g => row[g.Name] = g.Value);
-                        return row;
-                    })
+                .Select(RowFromMatch)
         ];
 
-    public bool Equals(Row other)
-    {
-        foreach (string key in this.Keys)
-        {
-            if (!this[key].Equals(other[key]))
-                return false;
-        }
-
-        foreach (string key in other.Keys)
-        {
-            if (!this.ContainsKey(key)) 
-                return false;
-        }   
-        
-        return true;
-    }
+    public bool Equals(Row other) =>
+        this.Keys.All(key => this[key].Equals(other[key]))
+        && other.Keys.All(this.ContainsKey);
     
     /// <summary>
     /// extend the Dictionary Array Index Operator for a CSV Row.
@@ -112,82 +112,16 @@ public class Row : Dictionary<string,string>
     /// <returns></returns>
     public new string this[string key]
     {
-        get
-        {
-            if (this.ContainsKey(key))
-                return base[key];
-            else
-                return "";
-        }
-        set
-        {
-            if (this.ContainsKey(key))
-                base[key] = value;
-            else
-                this.Add(key, value);
-        }
+        // TODO: Revisit this indexer to distinguish missing vs empty values (e.g., TryGetValue or nullable).
+        get => TryGetValue(key, out var value) ? value : "";
+        set => base[key] = value;
     }
 
     public Row() { }
-    protected static bool ValueHasEvenNumberOfQuotes(string line)
-    {
-        bool odd = true;
-        foreach(char ch in line)
-            if (ch == '"')
-                odd = !odd;
-
-        return odd;
-    }
-
-    internal static string[] ConsolidateQuotedValues(string[] values, Delimeter delimeter)
-    {
-        List<string> newValues = new List<string>();
-
-        for (int i = 0; i < values.Length; i++)
-        {
-            if (ValueHasEvenNumberOfQuotes(values[i]))
-            {
-                newValues.Add(values[i]);
-            }
-            else
-            {
-                string newValue = $"{values[i++]}";
-                
-                while (i < values.Length && !ValueHasEvenNumberOfQuotes(newValue))
-                {
-                    newValue += $"{(char)delimeter}{values[i++]}";
-                }
-
-                if (i > values.Length && newValue.StartsWith("\""))
-                {
-                    newValue += "\"";
-                }
-                else
-                    i--;
-                
-                newValues.Add(newValue);
-            }
-        }
-
-        return newValues.ToArray();
-    }
     public Row(string csvText, string[] headers, Delimeter delimeter = default)
     {
-        string[] values = csvText.Split((char) delimeter);
-        values = ConsolidateQuotedValues(values, delimeter);
-        
-        for (int i = 0; i < headers.Length && i < values.Length; i++)
-        {
-            if (values[i].StartsWith("\"") && values[i].EndsWith("\""))
-            {
-                values[i] = values[i].Substring(1, values[i].Length - 2);
-            }
-
-            while (this.ContainsKey(headers[i])) 
-                headers[i] = $"{headers[i]} ";
-
-            this.Add(headers[i], values[i]);
-        }
+        var values = CsvParser.ParseRecord(csvText, delimeter);
+        AddValues(this, values, headers);
     }
 
     /// <summary>
@@ -197,25 +131,164 @@ public class Row : Dictionary<string,string>
     {
         get
         {
-            bool first = true;
-            string json = "{";
-            foreach(string key in this.Keys)
-            {
-                json += string.Format("{2}\"{0}\":\"{1}\"", key, this[key], first?"\n\t": ",\n\t");
-                first = false;
-            }
-            json += "\n}";
+            if (Count == 0)
+                return "{\n}";
 
-            return json;
+            var entries = this.Keys.Select(key => $"\"{key}\":\"{this[key]}\"");
+            return "{\n\t" + string.Join(",\n\t", entries) + "\n}";
         }
     }
+}
+
+internal static class CsvParser
+{
+    public static List<string[]> ParseRecords(string content, Delimeter delimeter)
+    {
+        List<string[]> records = [];
+        if (string.IsNullOrEmpty(content))
+            return records;
+
+        char delimiterChar = (char)delimeter;
+        List<string> record = [];
+        var field = new StringBuilder();
+        bool inQuotes = false;
+        bool fieldClosed = false;
+
+        int i = 0;
+        while (i < content.Length)
+        {
+            char ch = content[i];
+
+            if (inQuotes)
+            {
+                if (ch == '"')
+                {
+                    if (i + 1 < content.Length && content[i + 1] == '"')
+                    {
+                        field.Append('"');
+                        i++;
+                    }
+                    else if (i + 1 >= content.Length || IsDelimiterOrNewlineOrWhitespace(content[i + 1], delimiterChar))
+                    {
+                        inQuotes = false;
+                        fieldClosed = true;
+                    }
+                    else
+                    {
+                        field.Append('"');
+                    }
+                }
+                else
+                {
+                    field.Append(ch);
+                }
+
+                i++;
+                continue;
+            }
+
+            if (fieldClosed)
+            {
+                if (ch == delimiterChar)
+                {
+                    AddField(record, field, ref fieldClosed);
+                    i++;
+                    continue;
+                }
+
+                if (IsNewline(ch))
+                {
+                    EndRecord(records, record, field, ref fieldClosed);
+                    i = ConsumeNewline(content, i);
+                    continue;
+                }
+
+                if (IsTrailingWhitespace(ch))
+                {
+                    i++;
+                    continue;
+                }
+
+                fieldClosed = false;
+                field.Append(ch);
+                i++;
+                continue;
+            }
+
+            if (ch == delimiterChar)
+            {
+                AddField(record, field, ref fieldClosed);
+                i++;
+                continue;
+            }
+
+            if (IsNewline(ch))
+            {
+                EndRecord(records, record, field, ref fieldClosed);
+                i = ConsumeNewline(content, i);
+                continue;
+            }
+
+            if (ch == '"' && field.Length == 0)
+            {
+                inQuotes = true;
+                i++;
+                continue;
+            }
+
+            field.Append(ch);
+            i++;
+        }
+
+        if (inQuotes)
+            inQuotes = false;
+
+        if (field.Length > 0 || fieldClosed || record.Count > 0)
+        {
+            AddField(record, field, ref fieldClosed);
+            records.Add(record.ToArray());
+        }
+
+        return records;
+    }
+
+    public static string[] ParseRecord(string recordText, Delimeter delimeter)
+    {
+        var records = ParseRecords(recordText, delimeter);
+        return records.Count > 0 ? records[0] : [];
+    }
+
+    private static void AddField(List<string> record, StringBuilder field, ref bool fieldClosed)
+    {
+        record.Add(field.ToString());
+        field.Clear();
+        fieldClosed = false;
+    }
+
+    private static void EndRecord(List<string[]> records, List<string> record, StringBuilder field, ref bool fieldClosed)
+    {
+        AddField(record, field, ref fieldClosed);
+        records.Add(record.ToArray());
+        record.Clear();
+    }
+
+    private static bool IsNewline(char ch) => ch is '\n' or '\r';
+
+    private static int ConsumeNewline(string content, int index) =>
+        index + 1 < content.Length && content[index] == '\r' && content[index + 1] == '\n'
+            ? index + 2
+            : index + 1;
+
+    private static bool IsTrailingWhitespace(char ch) => ch is ' ' or '\t';
+
+    private static bool IsDelimiterOrNewlineOrWhitespace(char ch, char delimiterChar) =>
+        ch == delimiterChar || IsNewline(ch) || IsTrailingWhitespace(ch);
 }
 
 /// <summary>
 /// CSV document, a collection of Rows.
 /// The CSV's collumn headers are the collected keys of all the rows in the document.
 /// </summary>
-[DataContract]
 public class CSV : IEnumerable<Row>
 {
     public static CSV Open(string fileName, Delimeter delimeter = default) => new(File.OpenRead(fileName), delimeter);
@@ -226,11 +299,9 @@ public class CSV : IEnumerable<Row>
     /// <summary>
     /// A title or heading for the table.  If you want one...
     /// </summary>
-    [DataMember(Name="heading")]
     public string Heading
     { get; set; }
 
-    [DataMember(Name="data")]
     internal List<Row> _data;
 
     /// <summary>
@@ -242,61 +313,29 @@ public class CSV : IEnumerable<Row>
     /// Enumerates the Rows of this CSV.
     /// </summary>
     /// <returns></returns>
-    public IEnumerator<Row> GetEnumerator() => ((IEnumerable<Row>)_data).GetEnumerator();
+    public IEnumerator<Row> GetEnumerator() => _data.GetEnumerator();
 
-    IEnumerator IEnumerable.GetEnumerator() => ((IEnumerable<Row>)_data).GetEnumerator();
+    IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
 
     /// <summary>
     /// Readonly access to the data in this table by row number.
     /// </summary>
     /// <param name="index"></param>
     /// <returns></returns>
-    public Row this[int index] => this._data[index];
+    public Row this[int index] => _data[index];
 
-    [IgnoreDataMember]
     public string JsonString
     {
         get
         {
-            string json = "[";
-            bool first = true;
-            foreach (Row row in this)
-            {
-                json += string.Format("{0}{1}", first ? "\n\t" : ",\n\t", row.JsonString.Replace("\n", "\n\t"));
-                first = false;
-            }
+            if (!_data.Any())
+                return "[\n]";
 
-            json += "\n]";
-            return json;
+            var rows = _data.Select(row => row.JsonString.Replace("\n", "\n\t"));
+            return "[\n\t" + string.Join(",\n\t", rows) + "\n]";
         }
     }
     
-    public string HtmlTable(string tableCssClass = "", string headerRowCssClass = "", string rowCssClass = "")
-    {
-        string html = string.Format("<table{0}>{2}<tr{1}>",
-            string.IsNullOrEmpty(tableCssClass) ? "" : string.Format(" class=\"{0}\"", tableCssClass),
-            string.IsNullOrEmpty(headerRowCssClass) ? "" : string.Format(" class=\"{0}\"", headerRowCssClass),
-            string.IsNullOrEmpty(Heading)? "" : string.Format("<thead>{0}</thead>", Heading));
-        foreach(string header in AllKeys)
-        {
-            html += string.Format("<th>{0}</th>", header);
-        }
-
-        html += "</tr>";
-
-        foreach(Row row in this)
-        {
-            html += string.Format("<tr{0}>", string.IsNullOrEmpty(rowCssClass) ? "" : string.Format(" class=\"{0}\"", rowCssClass));
-            foreach(string header in AllKeys)
-            {
-                html += string.Format("<td>{0}</td>", row[header]);
-            }
-            html += "</tr>";
-        }
-
-        html += "</table>";
-        return html;
-    }
 
     /// <summary>
     /// Query this table and find all rows that match a set of values.
@@ -310,15 +349,9 @@ public class CSV : IEnumerable<Row>
             CSV output = new CSV();
             foreach (Row row in this)
             {
-                foreach (string key in primaryKey.Keys)
-                {
-                    if (!row.ContainsKey(key) || !row[key].Equals(primaryKey[key]))
-                    {
-                        continue;
-                    }
-                }
-
-                output.Add(row);
+                bool match = primaryKey.Keys.All(key => row.ContainsKey(key) && row[key].Equals(primaryKey[key]));
+                if (match)
+                    output.Add(row);
             }
 
             return output;
@@ -340,15 +373,9 @@ public class CSV : IEnumerable<Row>
             CSV output = new CSV();
             foreach (Row row in this)
             {
-                foreach (string key in primaryKey.Keys)
-                {
-                    if (!row.ContainsKey(key) || !primaryKey[key].IsMatch(row[key]))
-                    {
-                        continue;
-                    }
-                }
-
-                output.Add(row);
+                bool match = primaryKey.Keys.All(key => row.ContainsKey(key) && primaryKey[key].IsMatch(row[key]));
+                if (match)
+                    output.Add(row);
             }
 
             return output;
@@ -360,84 +387,11 @@ public class CSV : IEnumerable<Row>
     /// </summary>
     /// <param name="column"></param>
     /// <returns></returns>
-    public List<string> this[string column] => this.GetColumn(column);
+    public List<string> this[string column] => GetColumn(column);
 
-    public bool ContainsNulls(string column)
-    {
-        List<string> col = this.GetColumn(column);
-        foreach (string val in col)
-            if (val.ToLowerInvariant().Equals("null"))
-                return true;
+    public bool ContainsNulls(string column) =>
+        GetColumn(column).Any(val => val.ToLowerInvariant().Equals("null"));
 
-        return false;
-    }
-
-    public string ToCSharpRecordCode(string typeName, string accessLevel = "public") =>
-        $"""
-        {accessLevel} record {typeName}(
-        \t{string.Join($",{Environment.NewLine}\t", AllKeys.Select(k => $"{GetDataType(k).Name} {k}"))});
-        """;
-
-    public Type GetDataType(string column) =>
-        this.GuessMySqlDataType(column) switch
-        {
-            "INT" => typeof(int),
-            "DOUBLE" => typeof(double),
-            "DATETIME" => typeof(DateTime),
-            "TEXT" => typeof(string),
-            _ => typeof(string)
-        };
-
-
-    public string GuessMySqlDataType(string column)
-    {
-        string type = "TEXT";
-        List<string> col = this.GetColumn(column);
-
-        Regex interger = new Regex(@"^(null|-?\d+)$");
-        Regex floating = new Regex(@"^(null|-?\d*\.?\d+)$");
-
-        bool maybeInt = true;
-        bool maybeDouble = true;
-        bool maybeDateTime = true;
-
-        int longest = 0;
-
-        bool containsNulls = false;
-
-        foreach(string value in col)
-        {
-            if (value.Length > longest) longest = value.Length;
-            
-            string lval = value.ToLowerInvariant();
-            if (lval.Equals("privacysuppressed")) lval = "null";
-            if (lval.Equals("null")) containsNulls = true;
-
-            if (maybeInt && !interger.IsMatch(lval))
-                maybeInt = false;
-
-            if (maybeDouble && !floating.IsMatch(lval))
-                maybeDouble = false;
-
-            DateTime dt;
-            if (maybeDateTime && !lval.Equals("null") && !DateTime.TryParse(value, out dt))
-                maybeDateTime = false;
-        }
-
-        if (maybeDateTime) type = "DATETIME";
-        else if (maybeInt) type = "INT";
-        else if (maybeDouble) type = "DOUBLE";
-
-        else if(longest <= 255)
-            type = "varchar(255)";
-
-        if (containsNulls)
-            type += " NULL";
-        else
-            type += " NOT NULL";
-
-        return type;
-    }
 
     /// <summary>
     /// Shortcut for GetRow.
@@ -454,118 +408,39 @@ public class CSV : IEnumerable<Row>
     public CSV(string heading = "")
     {
         Heading = heading;
-        _data = new List<Row>();
-        _allKeys = new List<string>();
+        _data = [];
+        _allKeys = [];
     }
 
     /// <summary>
     /// Initialize a CSV from a List of Dictionaries.
     /// </summary>
-    public CSV(IEnumerable<Row> data)
+    public CSV(IEnumerable<Row> data) : this()
     {
-        Heading = "";
         _data = data.ToList();
-        _allKeys = new List<string>();
     }
 
-    public CSV()
-    {
-        Heading = "";
-        _data = new List<Row>();
-        _allKeys = new ();
-    }
+    public CSV() : this(string.Empty) { }
 
-    protected static bool LineHasEvenNumberOfQuotes(string line)
-    {
-        bool odd = true;
-        foreach(char ch in line)
-            if (ch == '"')
-                odd = !odd;
-
-        return odd;
-    }
-
-    protected static string[] ConsolidateQuotedCsvLines(string[] lines)
-    {
-        List<string> newLines = new List<string>();
-
-        for (int i = 0; i < lines.Length; i++)
-        {
-            if (LineHasEvenNumberOfQuotes(lines[i]))
-            {
-                newLines.Add(lines[i]);
-            }
-            else
-            {
-                string newLine = $"{lines[i++]}";
-                
-                while (i < lines.Length && !LineHasEvenNumberOfQuotes(newLine))
-                {
-                    newLine += $"{Environment.NewLine}{lines[i++]}";
-                }
-
-                if (i > lines.Length)
-                {
-                    newLine += "\"";
-                }
-                else
-                    i--;
-                
-                newLines.Add(newLine);
-            }
-        }
-
-        return newLines.ToArray();
-    }
 
     /// <summary>
     /// Open a CSV from a stream.
     /// </summary>
     /// <param name="inputStream"></param>
     /// <param name="delimeter"></param>
-    public CSV(Stream inputStream, Delimeter delimeter = default)
+    public CSV(Stream inputStream, Delimeter delimeter = default) : this()
     {
-        Heading = "";
-        _data = new List<Row>();
-        _allKeys = new List<string>();
-        using StreamReader reader = new StreamReader(inputStream);
+        using var reader = new StreamReader(inputStream);
         string content = reader.ReadToEnd();
 
-        string[] lines = content.Replace("\r", "").Split('\n');
+        var records = CsvParser.ParseRecords(content, delimeter);
+        if (records.Count == 0)
+            return;
 
-        lines = ConsolidateQuotedCsvLines(lines);
-
-        string[] headers = lines[0].Split((char) delimeter);
-
-        headers = Row.ConsolidateQuotedValues(headers, delimeter);
-
-        for (int i = 0; i < headers.Length; i++)
+        var headers = records[0];
+        for (int i = 1; i < records.Count; i++)
         {
-
-            if (headers[i].StartsWith("\"") && headers[i].EndsWith("\""))
-            {
-                headers[i] = headers[i].Substring(1, headers[i].Length - 2);
-            }
-        }
-
-        for(int l = 1; l < lines.Length; l++)
-        {
-            Row row = new Row(lines[l], headers, delimeter);
-            /*string line = lines[l];
-            string[] values = line.Split((char) delimeter);
-            for (int i = 0; i < headers.Length && i < values.Length; i++)
-            {
-                if (values[i].StartsWith("\"") && values[i].EndsWith("\""))
-                {
-                    values[i] = values[i].Substring(1, values[i].Length - 2);
-                }
-
-                while (row.ContainsKey(headers[i])) headers[i] = $"{headers[i]} ";
-
-                row.Add(headers[i], values[i]);
-            }*/
-
-            _data.Add(row);
+            _data.Add(Row.FromValues(records[i], headers));
         }
     }
 
@@ -577,7 +452,7 @@ public class CSV : IEnumerable<Row>
     public void Add(Row row)
     {
         _data.Add(row);
-        _allKeys = new List<string>();
+        _allKeys = [];
     }
 
 
@@ -586,34 +461,9 @@ public class CSV : IEnumerable<Row>
     /// </summary>
     /// <param name="row"></param>
     /// <returns></returns>
-    public bool Contains(Row row)
-    {
-        for (int i = 0; i < _data.Count; i++)
-        {
-            bool match = true;
-            foreach (string key in row.Keys)
-            {
-                if (!_data[i].ContainsKey(key))
-                {
-                    match = false;
-                    break;
-                }
-
-                if (!_data[i][key].Equals(row[key]))
-                {
-                    match = false;
-                    break;
-                }
-            }
-
-            if (match)
-            {
-                return true;
-            }
-        }
-
-        return false;
-    }
+    public bool Contains(Row row) =>
+        _data.Any(candidate =>
+            row.Keys.All(key => candidate.ContainsKey(key) && candidate[key].Equals(row[key])));
 
     /// <summary>
     /// Get a CSV containing all the entries of this CSV which do not correspond to entries in the Other CSV.
@@ -624,14 +474,7 @@ public class CSV : IEnumerable<Row>
     {
         CSV newCsv = new CSV();
 
-        List<string> commonKeys = new List<string>();
-        foreach (string key in AllKeys)
-        {
-            if (other.AllKeys.Contains(key))
-            {
-                commonKeys.Add(key);
-            }
-        }
+        List<string> commonKeys = AllKeys.Intersect(other.AllKeys).ToList();
 
         foreach (Row row in _data)
         {
@@ -656,72 +499,29 @@ public class CSV : IEnumerable<Row>
     /// <param name="row"></param>
     public void Remove(Row row)
     {
-        #region Search
-        int index = -1;
-        bool foundMatch;
-        do
-        {
-            foundMatch = false;
-            for (int i = 0; i < _data.Count; i++)
-            {
-                bool match = true;
-                foreach (string key in row.Keys)
-                {
-                    if (!_data[i].ContainsKey(key))
-                    {
-                        match = false;
-                        break;
-                    }
+        bool Matches(Row candidate) =>
+            row.Keys.All(key => candidate.ContainsKey(key) && candidate[key].Equals(row[key]));
 
-                    if (!_data[i][key].Equals(row[key]))
-                    {
-                        match = false;
-                        break;
-                    }
-                }
-
-                if (match)
-                {
-                    index = i;
-                    foundMatch = true;
-                    break;
-                }
-            }
-
-            if (index != -1)
-                _data.RemoveAt(index);
-        } while (foundMatch);
-        #endregion
-
-        _allKeys = new List<string>();
+        _data.RemoveAll(Matches);
+        _allKeys = [];
     }
 
-    [IgnoreDataMember]
     private List<string> _allKeys { get; set; }
 
     /// <summary>
     /// Get the list of all keys in this CSV.
     /// Not every row is guaranteed to have a value for every key.
     /// </summary>
-    [IgnoreDataMember]
     public List<string> AllKeys
     {
         get
         {
             if (_allKeys == null || _allKeys.Count == 0)
             {
-                _allKeys = new List<string>();
-
-                foreach (Row row in _data)
-                {
-                    foreach (string key in row.Keys)
-                    {
-                        if (!_allKeys.Contains(key))
-                        {
-                            _allKeys.Add(key);
-                        }
-                    }
-                }
+                _allKeys = _data
+                    .SelectMany(row => row.Keys)
+                    .Distinct()
+                    .ToList();
             }
             return _allKeys;
         }
@@ -731,13 +531,11 @@ public class CSV : IEnumerable<Row>
     /// <summary>
     /// How many Columns are in this CSV?
     /// </summary>
-    [IgnoreDataMember]
     public int ColCount => AllKeys.Count;
 
     /// <summary>
     /// How many rows are in this CSV?
     /// </summary>
-    [IgnoreDataMember]
     public int RowCount => _data.Count;
 
     /// <summary>
@@ -767,29 +565,32 @@ public class CSV : IEnumerable<Row>
         {
             writer.AutoFlush = true;
 
-            if (AllKeys.Count <= 0)
+            var allKeys = AllKeys;
+            if (allKeys.Count <= 0)
             {
                 return;
             }
 
-            writer.Write(ValueNeedsQuoting(AllKeys[0]) ? $"\"{AllKeys[0]}\"" : AllKeys[0]);
-            for (int i = 1; i < AllKeys.Count; i++)
+            string QuoteIfNeeded(string value) => ValueNeedsQuoting(value) ? $"\"{value}\"" : value;
+
+            writer.Write(QuoteIfNeeded(allKeys[0]));
+            for (int i = 1; i < allKeys.Count; i++)
             {
-                writer.Write("{0}{1}", (char) delimeter, ValueNeedsQuoting(AllKeys[i]) ? $"\"{AllKeys[i]}\"" : AllKeys[i]);
+                writer.Write("{0}{1}", (char)delimeter, QuoteIfNeeded(allKeys[i]));
             }
 
             writer.WriteLine();
 
             foreach (Row row in _data)
             {
-                if (row.ContainsKey(AllKeys[0]))
-                    writer.Write(ValueNeedsQuoting(row[AllKeys[0]]) ? $"\"{row[AllKeys[0]]}\"" : row[AllKeys[0]]);
-                for (int i = 1; i < AllKeys.Count; i++)
+                if (row.ContainsKey(allKeys[0]))
+                    writer.Write(QuoteIfNeeded(row[allKeys[0]]));
+                for (int i = 1; i < allKeys.Count; i++)
                 {
-                    writer.Write((char) delimeter);
-                    if (row.ContainsKey(AllKeys[i]))
+                    writer.Write((char)delimeter);
+                    if (row.ContainsKey(allKeys[i]))
                     {
-                        writer.Write(ValueNeedsQuoting(row[AllKeys[i]]) ? $"\"{row[AllKeys[i]]}\"" : row[AllKeys[i]]);
+                        writer.Write(QuoteIfNeeded(row[allKeys[i]]));
                     }
                 }
 
@@ -820,18 +621,14 @@ public class CSV : IEnumerable<Row>
     {
         if (!AllKeys.Contains(header))
         {
-            header = string.Format("\"{0}\"", header);
-            if(!AllKeys.Contains(header))
+            var quotedHeader = $"\"{header}\"";
+            if(!AllKeys.Contains(quotedHeader))
                 throw new ArgumentOutOfRangeException("Invalid Header Name");
+            header = quotedHeader;
         }
-        List<string> column = new List<string>();
-        foreach (Row row in _data)
-        {
-            if (!row.ContainsKey(header)) column.Add("");
-            else column.Add(row[header]);
-        }
-
-        return column;
+        return _data
+            .Select(row => row.ContainsKey(header) ? row[header] : "")
+            .ToList();
     }
 
     /// <summary>
@@ -845,17 +642,8 @@ public class CSV : IEnumerable<Row>
     /// <returns></returns>
     public Row GetRow(string header, string key)
     {
-        foreach (Row row in _data)
-        {
-            if (!row.ContainsKey(header)) continue;
-
-            if (row[header].Equals(key))
-            {
-                return row;
-            }
-        }
-
-        throw new ArgumentOutOfRangeException($"{key} was not found under the {header} header.");
+        return _data.FirstOrDefault(row => row.ContainsKey(header) && row[header].Equals(key))
+            ?? throw new ArgumentOutOfRangeException($"{key} was not found under the {header} header.");
     }
 
 }

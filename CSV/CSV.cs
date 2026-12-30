@@ -171,6 +171,16 @@ public class Row : Dictionary<string,string>
 
         return newValues.ToArray();
     }
+
+    /// <summary>
+    /// The value a quoted field holds: without the quotes around it, and with each doubled quote inside
+    /// it as one. An unquoted field is returned as it is.
+    /// </summary>
+    internal static string Unquote(string field) =>
+        field.Length >= 2 && field.StartsWith('"') && field.EndsWith('"')
+            ? field[1..^1].Replace("\"\"", "\"")
+            : field;
+
     public Row(string csvText, string[] headers, Delimeter delimeter = default)
     {
         string[] values = csvText.Split((char) delimeter);
@@ -178,10 +188,7 @@ public class Row : Dictionary<string,string>
         
         for (int i = 0; i < headers.Length && i < values.Length; i++)
         {
-            if (values[i].StartsWith("\"") && values[i].EndsWith("\""))
-            {
-                values[i] = values[i].Substring(1, values[i].Length - 2);
-            }
+            values[i] = Unquote(values[i]);
 
             while (this.ContainsKey(headers[i])) 
                 headers[i] = $"{headers[i]} ";
@@ -541,11 +548,7 @@ public class CSV : IEnumerable<Row>
 
         for (int i = 0; i < headers.Length; i++)
         {
-
-            if (headers[i].StartsWith("\"") && headers[i].EndsWith("\""))
-            {
-                headers[i] = headers[i].Substring(1, headers[i].Length - 2);
-            }
+            headers[i] = Row.Unquote(headers[i]);
         }
 
         for(int l = 1; l < lines.Length; l++)
@@ -753,7 +756,14 @@ public class CSV : IEnumerable<Row>
             this.Save(fs, delimeter);
     }
 
-    private static bool ValueNeedsQuoting(string value) => value is null || value.Contains("\n") || value.Contains(",") || value.Contains("\"");
+    private static bool ValueNeedsQuoting(string value, char delimeter) =>
+        value is null || value.IndexOfAny(['\n', '\r', ',', '"', delimeter]) >= 0;
+
+    /// <summary>
+    /// A value as it is written to a file: in quotes when it needs them, with each quote inside it doubled.
+    /// </summary>
+    private static string Quote(string value, char delimeter) =>
+        ValueNeedsQuoting(value, delimeter) ? $"\"{value?.Replace("\"", "\"\"")}\"" : value;
     
     /// <summary>
     /// Save the CSV to a stream.
@@ -772,10 +782,10 @@ public class CSV : IEnumerable<Row>
                 return;
             }
 
-            writer.Write(ValueNeedsQuoting(AllKeys[0]) ? $"\"{AllKeys[0]}\"" : AllKeys[0]);
+            writer.Write(Quote(AllKeys[0], delimeter));
             for (int i = 1; i < AllKeys.Count; i++)
             {
-                writer.Write("{0}{1}", (char) delimeter, ValueNeedsQuoting(AllKeys[i]) ? $"\"{AllKeys[i]}\"" : AllKeys[i]);
+                writer.Write("{0}{1}", (char) delimeter, Quote(AllKeys[i], delimeter));
             }
 
             writer.WriteLine();
@@ -783,13 +793,13 @@ public class CSV : IEnumerable<Row>
             foreach (Row row in _data)
             {
                 if (row.ContainsKey(AllKeys[0]))
-                    writer.Write(ValueNeedsQuoting(row[AllKeys[0]]) ? $"\"{row[AllKeys[0]]}\"" : row[AllKeys[0]]);
+                    writer.Write(Quote(row[AllKeys[0]], delimeter));
                 for (int i = 1; i < AllKeys.Count; i++)
                 {
                     writer.Write((char) delimeter);
                     if (row.ContainsKey(AllKeys[i]))
                     {
-                        writer.Write(ValueNeedsQuoting(row[AllKeys[i]]) ? $"\"{row[AllKeys[i]]}\"" : row[AllKeys[i]]);
+                        writer.Write(Quote(row[AllKeys[i]], delimeter));
                     }
                 }
 

@@ -9,7 +9,6 @@
 	  <PackageReleaseNotes>Quotes inside a value are doubled when saving and restored when reading. Values holding the file's own delimiter are quoted.</PackageReleaseNotes>
 	  <Authors>Jason Cox</Authors>
 	  <WebPage>https://github.com/mstrperson</WebPage>
-	  <GeneratePackageOnBuild>True</GeneratePackageOnBuild>
 	  <PackageProjectUrl>https://github.com/mstperson/CSV.Core</PackageProjectUrl>
 	  <PackageReadmeFile>Readme.md</PackageReadmeFile>
 	  <RepositoryUrl>https://github.com/mstrperson/CSV.Core</RepositoryUrl>
